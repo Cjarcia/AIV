@@ -13,7 +13,11 @@
 #include "inc/LD19_Lidar.h"
 
 // Initialize constant PWM duty cycle values for the motors
-#define PWM_NOMINAL 3000
+//#define PWM_NOMINAL 3000
+
+// Motor duty cycles (PWM period = 15000 counts)
+#define PWM_DRIVE   6000    // 40% for FORWARD / BACKWARD
+#define PWM_TURN    4500    // 30% for LEFT / RIGHT
 
 // HC-05 baud rate after running the one-time setup below
 #define HC05_BAUD_RATE 115200
@@ -83,20 +87,20 @@ void Process_BLE_UART_Data(char BLE_UART_Buffer[])
     }
     else if (Check_BLE_UART_Data(BLE_UART_Buffer, "FORWARD"))
     {
-        Motor_Forward(PWM_NOMINAL, PWM_NOMINAL);
+        Motor_Forward(PWM_DRIVE, PWM_DRIVE);
         moving_forward = 1;
     }
     else if (Check_BLE_UART_Data(BLE_UART_Buffer, "BACKWARD"))
     {
-        Motor_Backward(PWM_NOMINAL, PWM_NOMINAL);
+        Motor_Backward(PWM_DRIVE, PWM_DRIVE);
     }
     else if (Check_BLE_UART_Data(BLE_UART_Buffer, "LEFT"))
     {
-        Motor_Left(PWM_NOMINAL, PWM_NOMINAL);
+        Motor_Left(PWM_TURN, PWM_TURN);
     }
     else if (Check_BLE_UART_Data(BLE_UART_Buffer, "RIGHT"))
     {
-        Motor_Right(PWM_NOMINAL, PWM_NOMINAL);
+        Motor_Right(PWM_TURN, PWM_TURN);
     }
     else if (Check_BLE_UART_Data(BLE_UART_Buffer, "STOP"))
     {

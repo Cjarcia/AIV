@@ -11,7 +11,10 @@ Keys (click the 3D view first):
     Space / X     STOP
     R             start / stop recording
     G             RGB LED GREEN (link test)
+    P             autopilot on / off (needs autopilot_model.npz from train_model.py)
     Q             quit (sends STOP first)
+
+Any drive key or Space turns autopilot off, so you can always take over.
 
 Mouse: left drag = orbit, scroll = zoom, middle drag = pan.
 
@@ -126,13 +129,65 @@ def sector_min(dists, center_deg, half_bins=4):
     return int(min(vals)) if vals else None
 
 
+class Autopilot:
+    """
+    Runs the network trained by train_model.py on each lidar frame.
+    A new command is only sent when the last SMOOTH_FRAMES predictions agree,
+    so the robot doesn't jitter when the model is unsure.
+    """
+
+    SMOOTH_FRAMES = 3
+
+    def __init__(self, path):
+        m = np.load(path)
+        self.classes = [str(c) for c in m["classes"]]
+        self.max_range = float(m["max_range_mm"])
+        n_layers = sum(1 for k in m.files if k.startswith("W"))
+        self.layers = [(m[f"W{i}"], m[f"b{i}"]) for i in range(1, n_layers + 1)]
+        self.recent = deque(maxlen=self.SMOOTH_FRAMES)
+        self.last_probs = None
+
+    def probs(self, dists):
+        x = dists.astype(np.float32).copy()
+        x[x == 0] = self.max_range
+        h = np.minimum(x, self.max_range) / self.max_range
+        for i, (W, b) in enumerate(self.layers):
+            h = h @ W + b
+            if i < len(self.layers) - 1:
+                h = np.maximum(h, 0)
+        e = np.exp(h - h.max())
+        return e / e.sum()
+
+    def decide(self, dists):
+        """Returns (command or None if not settled yet, confidence)."""
+        p = self.probs(dists)
+        self.last_probs = p
+        k = int(p.argmax())
+        self.recent.append(k)
+        if len(self.recent) == self.SMOOTH_FRAMES and len(set(self.recent)) == 1:
+            return self.classes[k], float(p[k])
+        return None, float(p[k])
+
+    def reset(self):
+        self.recent.clear()
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("port", help="HC-05 outgoing COM port, e.g. COM5")
     parser.add_argument("--no-walls", action="store_true", help="draw points only")
     parser.add_argument("--decay", type=int, default=6, help="past frames kept on screen, fading")
     parser.add_argument("--range", type=float, default=3.0, help="color scale max distance (m)")
+    parser.add_argument("--model", default="autopilot_model.npz", help="trained model from train_model.py")
     args = parser.parse_args()
+
+    import os
+    autopilot = None
+    if os.path.exists(args.model):
+        autopilot = Autopilot(args.model)
+        print(f"Loaded {args.model}. Press P for autopilot.")
+    else:
+        print(f"No {args.model} found, autopilot disabled (manual driving and recording still work).")
 
     import serial
     import matplotlib
@@ -150,7 +205,23 @@ def main():
     state = {
         "command": "STOP", "recording": False, "csv": None, "rows": 0,
         "frames": 0, "last_msg": "", "dists": None, "t_last": time.time(), "fps": 0.0,
+        "auto": False, "auto_hold_until": 0.0, "auto_choice": "", "auto_conf": 0.0,
     }
+
+    def set_autopilot(on):
+        if on and autopilot is None:
+            print("No model loaded. Run train_model.py first and put autopilot_model.npz here.")
+            return
+        if on and state["recording"]:
+            print("Stop recording first (R). Autopilot driving shouldn't be recorded as training data.")
+            return
+        state["auto"] = on
+        state["auto_hold_until"] = 0.0
+        if autopilot:
+            autopilot.reset()
+        print("Autopilot ON" if on else "Autopilot OFF")
+        if not on:
+            send("STOP")
 
     def send(cmd):
         ser.write((cmd + "\n").encode())
@@ -178,11 +249,19 @@ def main():
                   Qt.Key_Left: "LEFT", Qt.Key_Right: "RIGHT"}
         key = ev.key()
         text = ev.text().lower()
-        if key in arrows:
-            send(arrows[key])
-        elif text in KEY_COMMANDS:
+        if key in arrows or (text in KEY_COMMANDS and text != "g"):
+            if state["auto"]:
+                state["auto"] = False
+                print("Autopilot OFF (manual override)")
+            send(arrows[key] if key in arrows else KEY_COMMANDS[text])
+        elif text == "g":
             send(KEY_COMMANDS[text])
+        elif text == "p":
+            set_autopilot(not state["auto"])
         elif text == "r":
+            if state["auto"]:
+                print("Turn autopilot off (P) before recording.")
+                return True
             toggle_recording()
         elif text == "q":
             window.close()
@@ -278,10 +357,17 @@ def main():
         else:
             dist_txt = "Waiting for lidar\nframes...\n\n\n"
         rec = f"REC  {state['rows']} rows" if state["recording"] else "not recording"
+        if state["auto"]:
+            auto_txt = f"AUTOPILOT ON\nmodel    {state['auto_choice']} {state['auto_conf']:.0%}\n"
+        elif autopilot:
+            auto_txt = "autopilot off (P)\n\n"
+        else:
+            auto_txt = "no model loaded\n\n"
         panel.setText(
             f"{dist_txt}\n"
             f"command  {state['command']}\n"
-            f"{rec}\n\n"
+            f"{rec}\n"
+            f"{auto_txt}\n"
             f"frames   {state['frames']}\n"
             f"rate     {state['fps']:.1f} Hz\n"
             f"bad      {reader.bad_frames}\n\n"
@@ -290,8 +376,14 @@ def main():
             "Space        stop\n"
             "R            record\n"
             "G            LED test\n"
+            "P            autopilot\n"
             "Q            quit")
-        bg = "#5a1e1e" if state["recording"] else "#202028"
+        if state["auto"]:
+            bg = "#1e4a2a"
+        elif state["recording"]:
+            bg = "#5a1e1e"
+        else:
+            bg = "#202028"
         panel.setStyleSheet(f"background:{bg}; color:#e8e8e8; padding:12px;")
 
     def update():
@@ -304,6 +396,16 @@ def main():
             # Record STOP from here on so the training data matches what the robot did.
             if line.startswith("Lidar stop") or line.startswith("Collision"):
                 state["command"] = "STOP"
+                if state["auto"] and state["dists"] is not None:
+                    # Recovery: turn toward the more open side for 1 s, then let the model take over
+                    left = sector_min(state["dists"], 270) or 4000
+                    right = sector_min(state["dists"], 90) or 4000
+                    turn = "LEFT" if left > right else "RIGHT"
+                    hold = 1.0 if line.startswith("Lidar stop") else 0.5
+                    if line.startswith("Lidar stop"):
+                        send(turn)
+                    state["auto_hold_until"] = time.time() + hold
+                    autopilot.reset()
 
         for dists in frames:
             state["frames"] += 1
@@ -322,6 +424,14 @@ def main():
         if frames:
             dists = frames[-1]
             state["dists"] = dists
+
+            if state["auto"] and time.time() >= state["auto_hold_until"]:
+                choice, conf = autopilot.decide(dists)
+                k = int(autopilot.last_probs.argmax())
+                state["auto_choice"] = autopilot.classes[k]
+                state["auto_conf"] = conf
+                if choice is not None and choice != state["command"]:
+                    send(choice)
             xyz, d, idx = frame_to_xyz(dists)
             if len(xyz):
                 dots.setData(pos=xyz, color=cmap(np.clip(d / args.range, 0, 1)))
