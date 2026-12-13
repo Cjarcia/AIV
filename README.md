@@ -1,4 +1,4 @@
-# AMV: Autonomous Moving Vehicle
+# AIV: Autonomous Moving Vehicle
 
 ECE 528L Final Project, Fall 2026
 Cristian Garcia
