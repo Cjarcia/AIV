@@ -296,4 +296,4 @@ The model drives straight when the path is clear and turns more as obstacles get
 
 ### Videos
 
-- [Demo: driving with the live lidar view](YOUTUBE_LINK_HERE)
+- [Demo: driving with the live lidar view](https://youtu.be/4dASwALXF4s)
